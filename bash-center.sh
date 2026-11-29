@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 #
 # BASH CONTROL CENTER
-# Version 4.2.0 (Advanced Edition)
+# Version 4.3.0 (Enhanced Edition)
 # Standalone Bash TUI
 # Requires Bash 4.3+
 #
 
 set -uo pipefail
 
-VERSION="4.2.0"
+VERSION="4.3.0"
 APP="BASH CONTROL CENTER"
 
 # ─────────────────────────────────────────────
-# Configuration & New Features
+# Configuration & Features
 # ─────────────────────────────────────────────
 
 BASH_BIN="${BASH_BIN:-bash}"
 COMMAND=""
 WORKDIR="$PWD"
 LOG_FILE="$HOME/.bash_center.log"
+CONFIG_FILE="$HOME/.bash_center.conf"
 
 LOGIN=0
 INTERACTIVE=0
@@ -30,16 +31,20 @@ PIPEFAIL=1
 XTRACE=0
 POSIX=0
 CAPTURE=1
-COLOR_THEME=1 # 1: Default Blue, 2: Emerald Green, 3: Cyberpunk
-
+COLOR_THEME=1          # 1: Default Blue, 2: Emerald Green, 3: Cyberpunk
 TIMEOUT=0
+
 POSITIONAL=()
 ENV_VARS=()
-HISTORY=()
+HISTORY=()             # format: "timestamp|command|exit|duration"
 BOOKMARKS=()
+DIR_BOOKMARKS=()
 
 SELECTED=0
 RUN_COUNT=0
+SUCCESS_COUNT=0
+FAIL_COUNT=0
+TOTAL_TIME=0
 LAST_EXIT="N/A"
 LAST_DURATION="N/A"
 STATUS="Ready"
@@ -48,16 +53,19 @@ RESIZED=0
 
 MENU=(
     "Command editor"
+    "Edit with external editor"
     "Syntax validation"
     "Positional arguments"
     "Add environment variable"
     "Remove environment variable"
     "View environment variables"
     "Working directory"
+    "Directory bookmarks"
     "Bash executable"
     "Execution timeout"
     "Save command to file"
     "Load command from file"
+    "Command bookmarks"
     "Toggle color theme"
     "Profile: Default"
     "Profile: Strict"
@@ -74,8 +82,14 @@ MENU=(
     "POSIX mode"
     "Output capture"
     "Execute command"
+    "Re-run last command"
     "View execution output"
     "Command history"
+    "Clear history"
+    "Statistics"
+    "View log"
+    "Save / Load configuration"
+    "Help / Keybindings"
     "Clear output"
     "Exit"
 )
@@ -147,12 +161,10 @@ cleanup() {
         stty "$TTY_STATE" 2>/dev/null || true
         RAW=0
     fi
-
     if (( ALT )); then
         printf '\033[?1049l'
         ALT=0
     fi
-
     printf '\033[0m\033[?25h'
     rm -rf -- "$TMP_DIR"
 }
@@ -246,6 +258,51 @@ box_line() {
 }
 
 # ─────────────────────────────────────────────
+# Config Persistence
+# ─────────────────────────────────────────────
+
+save_config() {
+    {
+        echo "# Bash Control Center Config - $(date)"
+        echo "BASH_BIN=\"$BASH_BIN\""
+        echo "WORKDIR=\"$WORKDIR\""
+        echo "TIMEOUT=$TIMEOUT"
+        echo "COLOR_THEME=$COLOR_THEME"
+        echo "LOGIN=$LOGIN"
+        echo "INTERACTIVE=$INTERACTIVE"
+        echo "NOPROFILE=$NOPROFILE"
+        echo "NORC=$NORC"
+        echo "ERREXIT=$ERREXIT"
+        echo "NOUNSET=$NOUNSET"
+        echo "PIPEFAIL=$PIPEFAIL"
+        echo "XTRACE=$XTRACE"
+        echo "POSIX=$POSIX"
+        echo "CAPTURE=$CAPTURE"
+        echo "COMMAND=\"$COMMAND\""
+        printf 'BOOKMARKS=('
+        printf '%q ' "${BOOKMARKS[@]}"
+        echo ')'
+        printf 'DIR_BOOKMARKS=('
+        printf '%q ' "${DIR_BOOKMARKS[@]}"
+        echo ')'
+    } > "$CONFIG_FILE"
+    STATUS="Configuration saved"
+    log_action "Configuration saved to $CONFIG_FILE"
+}
+
+load_config() {
+    if [[ -f "$CONFIG_FILE" ]]; then
+        # shellcheck disable=SC1090
+        source "$CONFIG_FILE" 2>/dev/null || true
+        set_theme
+        STATUS="Configuration loaded"
+        log_action "Configuration loaded from $CONFIG_FILE"
+    else
+        STATUS="No config file found"
+    fi
+}
+
+# ─────────────────────────────────────────────
 # UI components
 # ─────────────────────────────────────────────
 
@@ -258,8 +315,8 @@ header() {
     printf '│%*s%s%s%s%*s│\n' \
         17 '' "$C_BOLD$C_WHITE" "$APP" "$C_BLUE" 24 ''
 
-    printf '│%*s%sVersion %s (Advanced)%s%*s│\n' \
-        22 '' "$C_CYAN" "$VERSION" "$C_BLUE" 21 ''
+    printf '│%*s%sVersion %s (Enhanced)%s%*s│\n' \
+        22 '' "$C_CYAN" "$VERSION" "$C_BLUE" 20 ''
 
     printf '╰'
     box_line 72 '─'
@@ -278,6 +335,7 @@ render_config() {
     printf '  Timeout       %ss\n' "$TIMEOUT"
     printf '  Arguments     %d\n' "${#POSITIONAL[@]}"
     printf '  Environment   %d variables\n' "${#ENV_VARS[@]}"
+    printf '  Bookmarks     %d cmds / %d dirs\n' "${#BOOKMARKS[@]}" "${#DIR_BOOKMARKS[@]}"
 
     section "SHELL CONFIGURATION"
 
@@ -310,7 +368,12 @@ render_command() {
     printf '╮\n'
 
     if [[ -n "$COMMAND" ]]; then
-        printf '  │  %s%-64.64s%s │\n' "$C_WHITE" "$COMMAND" "$C_RESET"
+        # Show first line only if multiline
+        local preview="${COMMAND%%$'\n'*}"
+        printf '  │  %s%-64.64s%s │\n' "$C_WHITE" "$preview" "$C_RESET"
+        if [[ "$COMMAND" == *$'\n'* ]]; then
+            printf '  │  %s%-64s%s │\n' "$C_DIM" "(multi-line command)" "$C_RESET"
+        fi
     else
         printf '  │  %s%-64s%s │\n' \
             "$C_DIM" "No command configured. Select Command editor." "$C_RESET"
@@ -325,7 +388,7 @@ render_menu() {
     local rows available start end i
 
     rows="$(terminal_rows)"
-    available=$((rows - 22))
+    available=$((rows - 24))
     (( available < 5 )) && available=5
 
     start=0
@@ -354,7 +417,7 @@ render_footer() {
     printf '  │ Runs: %s │ Exit: %s │ Time: %s\n' \
         "$RUN_COUNT" "$LAST_EXIT" "$LAST_DURATION"
 
-    printf '%s  ↑↓ Navigate   Enter Select   Q Quit   J/K Vim keys%s\n' \
+    printf '%s  ↑↓ Navigate   Enter Select   Q Quit   J/K Vim   H Help%s\n' \
         "$C_DIM" "$C_RESET"
 }
 
@@ -369,15 +432,38 @@ render() {
 }
 
 # ─────────────────────────────────────────────
-# New Action Functions (Save/Load/Theme)
+# New / Enhanced Action Functions
 # ─────────────────────────────────────────────
+
+edit_command() {
+    set_cooked
+    printf '\nCurrent command:\n%s\n\n' "$COMMAND"
+    read -r -e -p "Command: " COMMAND || true
+    STATUS="Command updated"
+    log_action "Command updated"
+    set_raw
+}
+
+edit_with_editor() {
+    set_cooked
+    local editor="${EDITOR:-${VISUAL:-nano}}"
+    local tmp
+    tmp="$(mktemp)"
+    printf '%s\n' "$COMMAND" > "$tmp"
+    "$editor" "$tmp"
+    COMMAND="$(< "$tmp")"
+    rm -f "$tmp"
+    STATUS="Command edited with $editor"
+    log_action "Command edited with external editor"
+    set_raw
+}
 
 save_command_to_file() {
     set_cooked
     local filepath
     read -r -e -p "Save command to file path: " filepath || true
     if [[ -n "$filepath" ]]; then
-        if echo "$COMMAND" > "$filepath"; then
+        if printf '%s\n' "$COMMAND" > "$filepath"; then
             STATUS="Command saved successfully"
             log_action "Command saved to $filepath"
         else
@@ -407,18 +493,167 @@ toggle_color_theme() {
     STATUS="Theme switched (Mode $COLOR_THEME)"
 }
 
+# Bookmarks
+manage_bookmarks() {
+    set_cooked
+    local action
+    printf '\nCOMMAND BOOKMARKS\n'
+    printf '1. Add current command\n2. List & Load\n3. Remove\n'
+    read -r -p "Action: " action || true
+    case "$action" in
+        1)
+            if [[ -n "$COMMAND" ]]; then
+                BOOKMARKS+=("$COMMAND")
+                STATUS="Bookmark added"
+            else
+                STATUS="No command to bookmark"
+            fi
+            ;;
+        2)
+            if ((${#BOOKMARKS[@]} == 0)); then
+                printf '  No bookmarks.\n'
+            else
+                local i
+                for i in "${!BOOKMARKS[@]}"; do
+                    printf '  %2d. %s\n' "$((i+1))" "${BOOKMARKS[$i]}"
+                done
+                local sel
+                read -r -p "Load number (0=cancel): " sel || true
+                if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#BOOKMARKS[@]} )); then
+                    COMMAND="${BOOKMARKS[$((sel-1))]}"
+                    STATUS="Bookmark loaded"
+                fi
+            fi
+            ;;
+        3)
+            local i sel
+            for i in "${!BOOKMARKS[@]}"; do
+                printf '  %2d. %s\n' "$((i+1))" "${BOOKMARKS[$i]}"
+            done
+            read -r -p "Remove number: " sel || true
+            if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#BOOKMARKS[@]} )); then
+                unset 'BOOKMARKS[sel-1]'
+                BOOKMARKS=("${BOOKMARKS[@]}")
+                STATUS="Bookmark removed"
+            fi
+            ;;
+    esac
+    set_raw
+}
+
+# Directory bookmarks
+manage_dir_bookmarks() {
+    set_cooked
+    local action
+    printf '\nDIRECTORY BOOKMARKS\n'
+    printf '1. Add current directory\n2. List & Go\n3. Remove\n'
+    read -r -p "Action: " action || true
+    case "$action" in
+        1)
+            DIR_BOOKMARKS+=("$WORKDIR")
+            STATUS="Directory bookmarked"
+            ;;
+        2)
+            if ((${#DIR_BOOKMARKS[@]} == 0)); then
+                printf '  No directory bookmarks.\n'
+            else
+                local i
+                for i in "${!DIR_BOOKMARKS[@]}"; do
+                    printf '  %2d. %s\n' "$((i+1))" "${DIR_BOOKMARKS[$i]}"
+                done
+                local sel
+                read -r -p "Go to number (0=cancel): " sel || true
+                if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#DIR_BOOKMARKS[@]} )); then
+                    local target="${DIR_BOOKMARKS[$((sel-1))]}"
+                    if [[ -d "$target" ]]; then
+                        WORKDIR="$target"
+                        STATUS="Directory changed"
+                    else
+                        STATUS="Directory no longer exists"
+                    fi
+                fi
+            fi
+            ;;
+        3)
+            local i sel
+            for i in "${!DIR_BOOKMARKS[@]}"; do
+                printf '  %2d. %s\n' "$((i+1))" "${DIR_BOOKMARKS[$i]}"
+            done
+            read -r -p "Remove number: " sel || true
+            if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#DIR_BOOKMARKS[@]} )); then
+                unset 'DIR_BOOKMARKS[sel-1]'
+                DIR_BOOKMARKS=("${DIR_BOOKMARKS[@]}")
+                STATUS="Directory bookmark removed"
+            fi
+            ;;
+    esac
+    set_raw
+}
+
+show_statistics() {
+    set_cooked
+    local avg=0
+    (( RUN_COUNT > 0 )) && avg=$(( TOTAL_TIME / RUN_COUNT ))
+    printf '\n%sEXECUTION STATISTICS%s\n\n' "$C_BOLD" "$C_RESET"
+    printf '  Total runs        : %s\n' "$RUN_COUNT"
+    printf '  Successful        : %s\n' "$SUCCESS_COUNT"
+    printf '  Failed            : %s\n' "$FAIL_COUNT"
+    printf '  Total time        : %ss\n' "$TOTAL_TIME"
+    printf '  Average duration  : %ss\n' "$avg"
+    printf '  Last exit code    : %s\n' "$LAST_EXIT"
+    printf '  Last duration     : %s\n' "$LAST_DURATION"
+    pause
+}
+
+view_log() {
+    set_cooked
+    printf '\n%sRECENT LOG (last 30 lines)%s\n\n' "$C_BOLD" "$C_RESET"
+    if [[ -f "$LOG_FILE" ]]; then
+        tail -n 30 "$LOG_FILE"
+    else
+        printf '  Log file not found.\n'
+    fi
+    pause
+}
+
+show_help() {
+    set_cooked
+    printf '\n%sHELP & KEYBINDINGS%s\n\n' "$C_BOLD" "$C_RESET"
+    cat << 'EOF'
+  Navigation:
+    ↑ / k          Move up
+    ↓ / j          Move down
+    Home           First item
+    End            Last item
+    Enter          Select / Activate
+    q / Q          Quit
+
+  Features:
+    • Command Bookmarks     Save / load frequently used commands
+    • Directory Bookmarks   Jump quickly between directories
+    • External Editor       Edit multi-line commands with $EDITOR
+    • Persistent Config     Settings survive restarts
+    • Statistics            Track success rate & timing
+    • Enhanced History      Includes timestamp + exit + duration
+    • Log Viewer            Inspect ~/.bash_center.log
+
+  Tips:
+    - Use "Edit with external editor" for complex scripts
+    - Save configuration after setting up your preferred profile
+    - History stores last 50 entries automatically
+EOF
+    pause
+}
+
+clear_history() {
+    HISTORY=()
+    STATUS="History cleared"
+    log_action "History cleared"
+}
+
 # ─────────────────────────────────────────────
 # Original Input & Config Helpers
 # ─────────────────────────────────────────────
-
-edit_command() {
-    set_cooked
-    printf '\nCurrent command: %s\n' "$COMMAND"
-    read -r -e -p "Command: " COMMAND || true
-    STATUS="Command updated"
-    log_action "Command updated"
-    set_raw
-}
 
 change_directory() {
     set_cooked
@@ -670,13 +905,39 @@ execute_command() {
     LAST_EXIT=$result
     LAST_DURATION="${duration}s"
     RUN_COUNT=$((RUN_COUNT + 1))
-    HISTORY+=("$COMMAND")
-    log_action "Executed command: '$COMMAND' with exit code $result in ${duration}s"
+    TOTAL_TIME=$((TOTAL_TIME + duration))
 
-    if (( result == 0 )); then STATUS="Execution successful"; else STATUS="Execution failed (Exit: $result)"; fi
+    if (( result == 0 )); then
+        SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+        STATUS="Execution successful"
+    else
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        STATUS="Execution failed (Exit: $result)"
+    fi
+
+    # Enhanced history entry
+    HISTORY+=("$(date '+%H:%M:%S')|$COMMAND|$result|${duration}s")
+    # Keep only last 50
+    if ((${#HISTORY[@]} > 50)); then
+        HISTORY=("${HISTORY[@]: -50}")
+    fi
+
+    log_action "Executed: '$COMMAND' → exit $result in ${duration}s"
+
     printf '\n%sExit code: %s%s\n' "$C_BOLD" "$result" "$C_RESET"
     printf 'Duration: %ss\n' "$duration"
     pause
+}
+
+rerun_last() {
+    if ((${#HISTORY[@]} == 0)); then
+        STATUS="No previous command"
+        return
+    fi
+    local last="${HISTORY[-1]}"
+    COMMAND="${last#*|}"
+    COMMAND="${COMMAND%%|*}"
+    execute_command
 }
 
 view_output() {
@@ -691,14 +952,27 @@ view_output() {
 show_history() {
     set_cooked
     local i selection
-    printf '\n%sCOMMAND HISTORY%s\n\n' "$C_BOLD" "$C_RESET"
+    printf '\n%sCOMMAND HISTORY (newest last)%s\n\n' "$C_BOLD" "$C_RESET"
+    if ((${#HISTORY[@]} == 0)); then
+        printf '  No commands executed yet.\n'
+        pause
+        return
+    fi
     for i in "${!HISTORY[@]}"; do
-        printf '  %3d. %s\n' "$((i + 1))" "${HISTORY[$i]}"
+        local entry="${HISTORY[$i]}"
+        local ts="${entry%%|*}"
+        local rest="${entry#*|}"
+        local cmd="${rest%%|*}"
+        local exitcode="${rest#*|}"
+        exitcode="${exitcode%%|*}"
+        local dur="${rest##*|}"
+        printf '  %3d. [%s] exit:%-3s %4s  %s\n' "$((i+1))" "$ts" "$exitcode" "$dur" "$cmd"
     done
-    ((${#HISTORY[@]} == 0)) && { printf '  No commands executed.\n'; pause; return; }
     read -r -p "Load command number (0 = cancel): " selection || true
     if [[ "$selection" =~ ^[0-9]+$ ]] && (( selection >= 1 && selection <= ${#HISTORY[@]} )); then
-        COMMAND="${HISTORY[$((selection - 1))]}"
+        local entry="${HISTORY[$((selection-1))]}"
+        local rest="${entry#*|}"
+        COMMAND="${rest%%|*}"
         STATUS="History command loaded"
     fi
     set_raw
@@ -710,37 +984,56 @@ show_history() {
 
 activate() {
     case "$SELECTED" in
-        0) edit_command ;;
-        1) syntax_check ;;
-        2) edit_arguments ;;
-        3) add_environment ;;
-        4) remove_environment ;;
-        5) list_environment ;;
-        6) change_directory ;;
-        7) select_bash ;;
-        8) set_timeout ;;
-        9) save_command_to_file ;;
-        10) load_command_from_file ;;
-        11) toggle_color_theme ;;
-        12) profile_default ;;
-        13) profile_strict ;;
-        14) profile_login ;;
-        15) profile_interactive ;;
-        16) LOGIN=$((1 - LOGIN)) ;;
-        17) INTERACTIVE=$((1 - INTERACTIVE)) ;;
-        18) NOPROFILE=$((1 - NOPROFILE)) ;;
-        19) NORC=$((1 - NORC)) ;;
-        20) ERREXIT=$((1 - ERREXIT)) ;;
-        21) NOUNSET=$((1 - NOUNSET)) ;;
-        22) PIPEFAIL=$((1 - PIPEFAIL)) ;;
-        23) XTRACE=$((1 - XTRACE)) ;;
-        24) POSIX=$((1 - POSIX)) ;;
-        25) CAPTURE=$((1 - CAPTURE)) ;;
-        26) execute_command ;;
-        27) view_output ;;
-        28) show_history ;;
-        29) : > "$OUT"; : > "$ERR"; STATUS="Output cleared" ;;
-        30) exit 0 ;;
+        0)  edit_command ;;
+        1)  edit_with_editor ;;
+        2)  syntax_check ;;
+        3)  edit_arguments ;;
+        4)  add_environment ;;
+        5)  remove_environment ;;
+        6)  list_environment ;;
+        7)  change_directory ;;
+        8)  manage_dir_bookmarks ;;
+        9)  select_bash ;;
+        10) set_timeout ;;
+        11) save_command_to_file ;;
+        12) load_command_from_file ;;
+        13) manage_bookmarks ;;
+        14) toggle_color_theme ;;
+        15) profile_default ;;
+        16) profile_strict ;;
+        17) profile_login ;;
+        18) profile_interactive ;;
+        19) LOGIN=$((1 - LOGIN)) ;;
+        20) INTERACTIVE=$((1 - INTERACTIVE)) ;;
+        21) NOPROFILE=$((1 - NOPROFILE)) ;;
+        22) NORC=$((1 - NORC)) ;;
+        23) ERREXIT=$((1 - ERREXIT)) ;;
+        24) NOUNSET=$((1 - NOUNSET)) ;;
+        25) PIPEFAIL=$((1 - PIPEFAIL)) ;;
+        26) XTRACE=$((1 - XTRACE)) ;;
+        27) POSIX=$((1 - POSIX)) ;;
+        28) CAPTURE=$((1 - CAPTURE)) ;;
+        29) execute_command ;;
+        30) rerun_last ;;
+        31) view_output ;;
+        32) show_history ;;
+        33) clear_history ;;
+        34) show_statistics ;;
+        35) view_log ;;
+        36)
+            set_cooked
+            printf '\n1. Save configuration\n2. Load configuration\n'
+            local a
+            read -r -p "Choice: " a || true
+            case "$a" in
+                1) save_config ;;
+                2) load_config ;;
+            esac
+            set_raw
+            ;;
+        37) show_help ;;
+        38) : > "$OUT"; : > "$ERR"; STATUS="Output cleared" ;;
+        39) exit 0 ;;
     esac
 }
 
@@ -765,11 +1058,14 @@ read_key() {
         q|Q) exit 0 ;;
         j|J) SELECTED=$(( (SELECTED + 1) % ${#MENU[@]} )) ;;
         k|K) SELECTED=$(( (SELECTED - 1 + ${#MENU[@]}) % ${#MENU[@]} )) ;;
+        h|H) show_help ;;
     esac
 }
 
 main() {
-    log_action "Bash Control Center started"
+    log_action "Bash Control Center $VERSION started"
+    # Auto-load config if exists
+    [[ -f "$CONFIG_FILE" ]] && load_config
     enter_terminal || exit 1
     while true; do
         render
