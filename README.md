@@ -1,6 +1,6 @@
-# BASH CONTROL CENTER (v4.2.0)
+# BASH CONTROL CENTER (v4.3.0)
 
-**Bash Control Center**, harici kütüphanelere (`ncurses`, `dialog`, `whiptail` vb.) ihtiyaç duymadan tamamen saf (pure) Bash ile geliştirilmiş, etkileşimli bir Terminal Kullanıcı Arayüzü (TUI) ve kabuk yönetim aracıdır. Karmaşık Bash komutlarını güvenli bir ortamda test etmenize, kabuk bayraklarını (flags) dinamik olarak yapılandırmanıza ve çıktıları izlemenize olanak tanır.
+**Bash Control Center**, harici kütüphanelere (`ncurses`, `dialog`, `whiptail` vb.) ihtiyaç duymadan tamamen saf (pure) Bash ile geliştirilmiş, etkileşimli bir Terminal Kullanıcı Arayüzü (TUI) ve kabuk yönetim aracıdır. Karmaşık Bash komutlarını güvenli bir ortamda test etmenize, kabuk bayraklarını dinamik olarak yapılandırmanıza, yer imleri oluşturmanıza ve çıktıları detaylı şekilde izlemenize olanak tanır.
 
 ---
 
@@ -10,11 +10,19 @@
 * **Dinamik Kabuk Yapılandırması:** `-e` (errexit), `-u` (nounset), `pipefail`, `-x` (xtrace), `--posix`, `-l` (login) ve `-i` (interactive) gibi ayarları menü üzerinden tek tuşla açıp kapatma.
 * **Hazır Profiller:** *Default*, *Strict*, *Login* ve *Interactive* modları arasında tek tıkla geçiş.
 * **Sözdizimi Doğrulama (Syntax Validation):** Komutları çalıştırmadan önce `bash -n` ile sözdizimi hatalarını denetleme.
-* **Ortam ve Argüman Yönetimi:** Çalışma dizinini değiştirme, özel ortam değişkenleri (`ENV`) ekleme/silme ve konumsal argümanlar (`$1`, `$2`...) tanımlama.
+* **Ortam ve Argüman Yönetimi:** Çalışma dizinini değiştirme, özel ortam değişkenleri ekleme/silme ve konumsal argümanlar tanımlama.
 * **Zaman Aşımı (Timeout) Koruması:** Sonsuz döngüye giren komutları belirlenen saniye sonunda otomatik olarak sonlandırma.
-* **Çıktı Yakalama ve Geçmiş:** `STDOUT` ve `STDERR` çıktılarını ayrı ayrı görüntüleme, çalıştırılan son 100 komutu geçmişten geri çağırma.
-* **Dosya Entegrasyonu & Loglama:** Yazılan komutları dosyaya kaydetme/yükleme ve tüm işlemleri `~/.bash_center.log` dosyasına kaydetme.
-* **Tema Desteği:** *Default Blue*, *Emerald Green* ve *Cyberpunk* renk temaları arasında geçiş yapabilme.
+* **Gelişmiş Geçmiş (Enhanced History):** Çalıştırılan komutlar zaman damgası, çıkış kodu ve süre bilgisiyle birlikte saklanır (son 50 kayıt).
+* **Komut Yer İmleri (Bookmarks):** Sık kullanılan komutları kaydetme, listeleme ve tek tıkla yükleme.
+* **Dizin Yer İmleri:** Sık çalışılan dizinler arasında hızlı geçiş.
+* **Harici Editör Desteği:** `$EDITOR` (veya `nano`/`vim`) ile çok satırlı komut düzenleme.
+* **Kalıcı Ayarlar (Persistent Config):** Tüm ayarlar `~/.bash_center.conf` dosyasına kaydedilir ve program açılışında otomatik yüklenir.
+* **İstatistikler:** Toplam çalıştırma sayısı, başarı/başarısızlık oranı, toplam ve ortalama süre.
+* **Log Görüntüleyici:** `~/.bash_center.log` dosyasının son kayıtlarını uygulama içinden görüntüleme.
+* **Hızlı Yeniden Çalıştırma:** Son komutu tek tuşla tekrar çalıştırma.
+* **Dosya Entegrasyonu:** Komutları dosyaya kaydetme / dosyadan yükleme.
+* **Tema Desteği:** *Default Blue*, *Emerald Green* ve *Cyberpunk* renk temaları arasında geçiş.
+* **Yardım Ekranı:** Tüm tuşlar ve özellikler için yerleşik yardım (`H` tuşu).
 
 ---
 
@@ -28,7 +36,7 @@
 
 ## 🚀 Kurulum
 
-Projeyi bilgisayarınıza klonlayın ve kurulum betiğini çalıştırarak `bash-center` komutunu sisteminize global olarak ekleyin:
+Projeyi bilgisayarınıza klonlayın ve kurulum betiğini çalıştırın:
 
 ```bash
 git clone https://github.com/KULLANICI_ADINIZ/bash-control-center.git
@@ -37,40 +45,80 @@ chmod +x install.sh bash-center.sh
 ./install.sh
 ```
 
-> **Not:** Kurulum betiği dosyayı `/usr/local/bin/bash-center` dizinine kopyalayacağı için `sudo` şifrenizi isteyebilir.
+Kurulum betiği size iki seçenek sunar:
+
+1. **Sistem geneli kurulum** (`/usr/local/bin`) → `sudo` gerektirir  
+2. **Kullanıcı dizini** (`~/.local/bin`) → Önerilen, root gerektirmez
+
+> **Not:** Kullanıcı dizinine kurulum yaptıysanız `~/.local/bin` dizinini PATH’inize eklemeniz gerekebilir.
+
+### Kaldırma
+
+```bash
+./install.sh uninstall
+```
 
 ---
 
 ## 💻 Kullanım
 
-Kurulum tamamlandıktan sonra terminalinizde herhangi bir dizindeyken aşağıdaki komutu çalıştırmanız yeterlidir:
+Kurulum tamamlandıktan sonra:
 
 ```bash
 bash-center
 ```
 
-*(Eğer sistem geneline kurulum yapmadıysanız proje dizininde `./bash-center.sh` komutu ile de doğrudan başlatabilirsiniz.)*
+*(Sistem geneline kurulum yapmadıysanız `./bash-center.sh` ile de başlatabilirsiniz.)*
 
 ### ⌨️ Klavye Kısayolları
 
-| Tuş | İşlev |
-| :--- | :--- |
-| **`↑` / `↓`** veya **`J` / `K`** | Menüde yukarı ve aşağı gezinme (Vim tuşları desteklenir) |
-| **`Enter`** | Seçili menü öğesini çalıştırma / ayarı değiştirme |
-| **`Home` / `End`** | Menünün en başına veya en sonuna gitme |
-| **`Q`** | Uygulamadan güvenli çıkış (Terminal ayarlarını sıfırlar) |
-| **`Ctrl + C`** | Çalışan komutu durdurma veya uygulamadan çıkma |
+| Tuş              | İşlev                                      |
+|------------------|--------------------------------------------|
+| `↑` / `↓` veya `J` / `K` | Menüde yukarı / aşağı gezinme             |
+| `Enter`          | Seçili öğeyi çalıştır / ayarı değiştir    |
+| `Home` / `End`   | Menünün en başına / en sonuna git         |
+| `H`              | Yardım ekranını aç                         |
+| `Q`              | Uygulamadan güvenli çıkış                  |
+| `Ctrl + C`       | Çalışan komutu durdur veya uygulamadan çık |
 
 ---
 
 ## 🛠️ Menü Seçenekleri Özeti
 
-* **Command Editor:** Çalıştırılacak Bash komutunu veya tek satırlık betiği düzenler.
-* **Syntax Validation:** Girilen komutun sözdizimi açısından geçerli olup olmadığını kontrol eder.
-* **Positional Arguments & Environment:** Komuta dışarıdan parametre veya geçici ortam değişkeni aktarır.
-* **Save / Load Command:** Hazırladığınız komut şablonlarını diske kaydeder veya mevcut bir dosyadan okur.
-* **Toggle Color Theme:** Arayüz renk paletini değiştirir.
-* **Execute Command:** Seçili profil ve ayarlarla komutu izole bir alt kabukta (subshell) çalıştırır.
+| Menü Öğesi                    | Açıklama |
+|-------------------------------|----------|
+| **Command editor**            | Komutu düzenle |
+| **Edit with external editor** | `$EDITOR` ile çok satırlı düzenleme |
+| **Syntax validation**         | `bash -n` ile sözdizimi kontrolü |
+| **Positional arguments**      | `$1`, `$2`... argümanlarını yönet |
+| **Environment variables**     | Ortam değişkeni ekle / sil / listele |
+| **Working directory**         | Çalışma dizinini değiştir |
+| **Directory bookmarks**       | Dizin yer imleri |
+| **Command bookmarks**         | Komut yer imleri |
+| **Save / Load command**       | Komutu dosyaya kaydet / yükle |
+| **Toggle color theme**        | Renk temasını değiştir |
+| **Profiles**                  | Default / Strict / Login / Interactive |
+| **Shell flags**               | Login, Interactive, Errexit, Nounset, Pipefail, Xtrace, POSIX, Capture |
+| **Execute command**           | Komutu çalıştır |
+| **Re-run last command**       | Son komutu tekrar çalıştır |
+| **View execution output**     | STDOUT / STDERR görüntüle |
+| **Command history**           | Gelişmiş geçmiş (zaman + exit + süre) |
+| **Clear history**             | Geçmişi temizle |
+| **Statistics**                | Çalıştırma istatistikleri |
+| **View log**                  | Log dosyasını görüntüle |
+| **Save / Load configuration** | Ayarları kaydet / yükle |
+| **Help / Keybindings**        | Yardım ekranı |
+| **Clear output**              | Çıktı tamponlarını temizle |
+| **Exit**                      | Çıkış |
+
+---
+
+## 📁 Oluşturulan Dosyalar
+
+| Dosya                        | Açıklama |
+|------------------------------|----------|
+| `~/.bash_center.conf`        | Kalıcı ayarlar |
+| `~/.bash_center.log`         | İşlem logları |
 
 ---
 
