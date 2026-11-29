@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
 # BASH CONTROL CENTER
-# Version 4.3.0 (Enhanced Edition)
+# Version 4.3.1 (Enhanced + Bugfixed)
 # Standalone Bash TUI
 # Requires Bash 4.3+
 #
 
 set -uo pipefail
 
-VERSION="4.3.0"
+VERSION="4.3.1"
 APP="BASH CONTROL CENTER"
 
 # ─────────────────────────────────────────────
@@ -161,11 +161,14 @@ cleanup() {
         stty "$TTY_STATE" 2>/dev/null || true
         RAW=0
     fi
+
     if (( ALT )); then
         printf '\033[?1049l'
         ALT=0
     fi
-    printf '\033[0m\033[?25h'
+
+    # Extra cleanup for safety
+    printf '\033[0m\033[?25h\033[?1000l\033[?1002l\033[?1003l\033[?1006l'
     rm -rf -- "$TMP_DIR"
 }
 
@@ -196,7 +199,7 @@ enter_terminal() {
 
 set_raw() {
     if (( ! RAW )); then
-        stty -echo -icanon min 1 time 0 || return 1
+        stty -echo -icanon min 1 time 0 2>/dev/null || true
         RAW=1
     fi
     printf '\033[?25l'
@@ -204,7 +207,7 @@ set_raw() {
 
 set_cooked() {
     if (( RAW )); then
-        stty "$TTY_STATE" || return 1
+        stty "$TTY_STATE" 2>/dev/null || true
         RAW=0
     fi
     printf '\033[?25h'
@@ -368,7 +371,6 @@ render_command() {
     printf '╮\n'
 
     if [[ -n "$COMMAND" ]]; then
-        # Show first line only if multiline
         local preview="${COMMAND%%$'\n'*}"
         printf '  │  %s%-64.64s%s │\n' "$C_WHITE" "$preview" "$C_RESET"
         if [[ "$COMMAND" == *$'\n'* ]]; then
@@ -432,7 +434,7 @@ render() {
 }
 
 # ─────────────────────────────────────────────
-# New / Enhanced Action Functions
+# Action Functions
 # ─────────────────────────────────────────────
 
 edit_command() {
@@ -446,15 +448,31 @@ edit_command() {
 
 edit_with_editor() {
     set_cooked
+    printf '\033[?25h'          # cursor göster
+
     local editor="${EDITOR:-${VISUAL:-nano}}"
     local tmp
-    tmp="$(mktemp)"
+    tmp="$(mktemp)" || {
+        STATUS="Temp file oluşturulamadı"
+        set_raw
+        return
+    }
+
     printf '%s\n' "$COMMAND" > "$tmp"
-    "$editor" "$tmp"
-    COMMAND="$(< "$tmp")"
+
+    if "$editor" "$tmp"; then
+        COMMAND="$(< "$tmp")"
+        STATUS="Command edited with $editor"
+        log_action "Command edited with external editor ($editor)"
+    else
+        STATUS="Editor cancelled or failed"
+    fi
+
     rm -f "$tmp"
-    STATUS="Command edited with $editor"
-    log_action "Command edited with external editor"
+
+    # --- Kritik: Terminali zorla eski haline getir ---
+    printf '\033[?1049h'       # alternate screen'e geri dön
+    printf '\033[?25l'         # cursor gizle
     set_raw
 }
 
@@ -493,7 +511,6 @@ toggle_color_theme() {
     STATUS="Theme switched (Mode $COLOR_THEME)"
 }
 
-# Bookmarks
 manage_bookmarks() {
     set_cooked
     local action
@@ -541,7 +558,6 @@ manage_bookmarks() {
     set_raw
 }
 
-# Directory bookmarks
 manage_dir_bookmarks() {
     set_cooked
     local action
@@ -627,6 +643,7 @@ show_help() {
     End            Last item
     Enter          Select / Activate
     q / Q          Quit
+    H              Help
 
   Features:
     • Command Bookmarks     Save / load frequently used commands
@@ -650,10 +667,6 @@ clear_history() {
     STATUS="History cleared"
     log_action "History cleared"
 }
-
-# ─────────────────────────────────────────────
-# Original Input & Config Helpers
-# ─────────────────────────────────────────────
 
 change_directory() {
     set_cooked
@@ -915,9 +928,7 @@ execute_command() {
         STATUS="Execution failed (Exit: $result)"
     fi
 
-    # Enhanced history entry
     HISTORY+=("$(date '+%H:%M:%S')|$COMMAND|$result|${duration}s")
-    # Keep only last 50
     if ((${#HISTORY[@]} > 50)); then
         HISTORY=("${HISTORY[@]: -50}")
     fi
@@ -1064,7 +1075,6 @@ read_key() {
 
 main() {
     log_action "Bash Control Center $VERSION started"
-    # Auto-load config if exists
     [[ -f "$CONFIG_FILE" ]] && load_config
     enter_terminal || exit 1
     while true; do
